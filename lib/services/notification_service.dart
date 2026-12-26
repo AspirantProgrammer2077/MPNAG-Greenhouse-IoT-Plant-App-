@@ -1,53 +1,68 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Color;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+/// Android system notifications for climate alerts.
 class NotificationService {
-  static final FlutterLocalNotificationsPlugin _noti =
-      FlutterLocalNotificationsPlugin();
+  final _plugin = FlutterLocalNotificationsPlugin();
+  bool _ready = false;
 
-  static Future<void> init() async {
-    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+  static bool get isSupported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-    const settings = InitializationSettings(
-      android: android,
-    );
-
-    await _noti.initialize(
-      settings: settings,
-    );
-
-    // ✅ Android 13+ permission
-    final androidImpl = _noti.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
-
-    await androidImpl?.requestNotificationsPermission();
-
-    // ✅ CREATE CHANNEL (VERY IMPORTANT)
-    const channel = AndroidNotificationChannel(
+  static const _details = NotificationDetails(
+    android: AndroidNotificationDetails(
       'plant_channel',
-      'Plant Alerts',
-      description: 'Alerts for plant monitoring',
-      importance: Importance.max,
-    );
+      'Climate alerts',
+      channelDescription: 'When the greenhouse leaves its comfort range',
+      importance: Importance.high,
+      priority: Priority.high,
+      color: Color(0xFF1F6B45),
+    ),
+  );
 
-    await androidImpl?.createNotificationChannel(channel);
+  Future<bool> _prepare() async {
+    if (!isSupported) return false;
+    if (_ready) return true;
+    try {
+      await _plugin.initialize(
+        settings: const InitializationSettings(
+          android: AndroidInitializationSettings('ic_notification'),
+        ),
+      );
+      _ready = true;
+    } catch (error) {
+      debugPrint('Notifications unavailable: $error');
+    }
+    return _ready;
   }
 
-  static Future<void> show(String title, String body) async {
-    const androidDetails = AndroidNotificationDetails(
-      'plant_channel',
-      'Plant Alerts',
-      importance: Importance.max,
-      priority: Priority.high,
-      playSound: true,
-    );
+  /// Asks for permission when Android needs it. Returns whether it is granted.
+  Future<bool> requestPermission() async {
+    if (!await _prepare()) return false;
+    final android = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    return await android?.requestNotificationsPermission() ?? false;
+  }
 
-    const details = NotificationDetails(android: androidDetails);
-
-    await _noti.show(
-      id: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      title: title,
-      body: body,
-      notificationDetails: details,
-    );
+  /// [id] identifies the kind of alert, so a repeat replaces the old one.
+  Future<void> show({
+    required int id,
+    required String title,
+    required String body,
+  }) async {
+    if (!await _prepare()) return;
+    try {
+      await _plugin.show(
+        id: id,
+        title: title,
+        body: body,
+        notificationDetails: _details,
+      );
+    } catch (error) {
+      debugPrint('Could not show a notification: $error');
+    }
   }
 }

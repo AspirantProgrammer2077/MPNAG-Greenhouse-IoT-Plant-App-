@@ -1,12 +1,12 @@
 {
-    "name": "water_planting_system",
-    "short_name": "water_planting_system",
+    "name": "MPNAG Greenhouse",
+    "short_name": "Greenhouse",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#FFFFFF",
+    "theme_color": "#1F6B45",
+    "description": "Monitor and water a greenhouse through an ESP32.",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

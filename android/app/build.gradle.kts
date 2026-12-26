@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.example.water_planting_system"
-    compileSdk = 34   // ⚠️ 36 can cause issues, use 34
+    compileSdk = 36
 
     ndkVersion = flutter.ndkVersion
 
@@ -19,7 +19,7 @@ android {
     defaultConfig {
         applicationId = "com.example.water_planting_system"
         minSdk = flutter.minSdkVersion
-        targetSdk = 34
+        targetSdk = 36
 
         versionCode = flutter.versionCode
         versionName = flutter.versionName

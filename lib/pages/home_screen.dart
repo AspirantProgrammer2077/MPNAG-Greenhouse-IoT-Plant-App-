@@ -1,358 +1,538 @@
-// lib/pages/home_screen.dart
-// ignore_for_file: deprecated_member_use
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:fl_chart/fl_chart.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:hux/hux.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
-import '../services/bluetooth_service.dart';
-import '../services/wifi_service.dart';
-import '../theme/app_theme.dart';
+import '../models/activity.dart';
 import '../models/sensor_data.dart';
+import '../state/greenhouse_controller.dart';
+import '../state/settings_controller.dart';
+import '../theme/app_theme.dart';
+import '../widget/activity_list.dart';
+import '../widget/climate_chart.dart';
+import '../widget/common.dart';
+import '../widget/describe.dart';
+import '../widget/greenhouse_scene.dart';
+import '../widget/pump_status.dart';
+import '../widget/reading_meter.dart';
+import 'connection_screen.dart';
+import 'history_screen.dart';
 
+/// The greenhouse at a glance: is it fine, and when does it water next?
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, required this.onStartDemo});
+
+  final VoidCallback onStartDemo;
 
   @override
   Widget build(BuildContext context) {
-    final bt      = context.watch<BluetoothService>();
-    final wifi    = context.watch<WiFiService>();
-    final data    = wifi.isConnected ? wifi.latestData    : bt.latestData;
-    final history = wifi.isConnected ? wifi.sensorHistory : bt.sensorHistory;
-    final connected = bt.isConnected || wifi.isConnected;
-    final source    = wifi.isConnected ? 'WiFi' : 'Bluetooth';
+    final greenhouse = context.watch<GreenhouseController>();
+    final now = DateTime.now();
+    final sky = SkyColors.at(now.hour + (now.minute ~/ 5) / 12);
+    final ink = sky.ink;
+    final size = MediaQuery.sizeOf(context);
+    final padding = MediaQuery.paddingOf(context);
+    final sceneHeight = (size.height * 0.44).clamp(260.0, 430.0);
 
-    return Scaffold(
-      backgroundColor: AppTheme.bgDark,
-      body: SafeArea(
-        child: data == null
-            ? _noData(connected, source)
-            : _HomeBody(data: data, history: history, source: source),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: ink == Colors.white
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      child: CustomScrollView(
+        slivers: [
+          SliverAppBar(
+            pinned: true,
+            expandedHeight: sceneHeight - padding.top,
+            backgroundColor: sky.top,
+            foregroundColor: ink,
+            systemOverlayStyle: ink == Colors.white
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark,
+            title: Text(
+              'MPNAG Greenhouse',
+              style: Theme.of(
+                context,
+              ).appBarTheme.titleTextStyle?.copyWith(color: ink, fontSize: 20),
+            ),
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 16),
+                child: ConnectionChip(
+                  phase: greenhouse.phase,
+                  kind: greenhouse.linkKind,
+                  onPressed: () => ConnectionScreen.open(context),
+                ),
+              ),
+            ],
+            flexibleSpace: _CollapsingScene(
+              height: sceneHeight,
+              collapsedHeight: padding.top + kToolbarHeight,
+              child: GreenhouseScene(
+                time: now,
+                humidity: greenhouse.latest?.humidityPercent,
+                pumpOn: greenhouse.latest?.relayActive ?? false,
+                status: switch (greenhouse.phase) {
+                  ConnectionPhase.live => SceneStatus.live,
+                  ConnectionPhase.interrupted => SceneStatus.trouble,
+                  _ => SceneStatus.off,
+                },
+                topInset: padding.top + kToolbarHeight + 6,
+              ),
+            ),
+          ),
+          SliverSafeArea(
+            top: false,
+            sliver: SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 24, 20, 40),
+              sliver: SliverToBoxAdapter(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1080),
+                    child: greenhouse.isConnected
+                        ? const _Connected()
+                        : _Offline(onStartDemo: onStartDemo),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
+}
 
-  Widget _noData(bool connected, String source) => Center(
-    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-      Container(width: 80, height: 80,
-          decoration: BoxDecoration(color: AppTheme.cardDark, shape: BoxShape.circle, border: Border.all(color: AppTheme.borderColor)),
-          child: Icon(connected ? Icons.hourglass_top : Icons.bluetooth_disabled, color: Colors.white24, size: 36)),
-      const SizedBox(height: 20),
-      Text(connected ? 'Waiting for Data…' : 'Not Connected',
-          style: GoogleFonts.poppins(color: Colors.white38, fontSize: 18, fontWeight: FontWeight.w600)),
-      const SizedBox(height: 8),
-      Text(connected ? 'Data arriving via $source' : 'Go to Connection to pair your ESP32',
-          style: GoogleFonts.poppins(color: Colors.white24, fontSize: 13), textAlign: TextAlign.center),
-    ]),
+/// Keeps the scene at full size and slides it away under the title.
+class _CollapsingScene extends StatelessWidget {
+  const _CollapsingScene({
+    required this.height,
+    required this.collapsedHeight,
+    required this.child,
+  });
+
+  final double height;
+  final double collapsedHeight;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final open =
+          ((constraints.maxHeight - collapsedHeight) /
+                  (height - collapsedHeight))
+              .clamp(0.0, 1.0);
+      return ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.bottomCenter,
+          minHeight: height,
+          maxHeight: height,
+          child: Opacity(
+            opacity: Curves.easeOut.transform((open * 1.6).clamp(0, 1)),
+            child: child,
+          ),
+        ),
+      );
+    },
   );
 }
 
-class _HomeBody extends StatelessWidget {
-  final SensorData       data;
-  final List<SensorData> history;
-  final String           source;
-  const _HomeBody({required this.data, required this.history, required this.source});
+class _Offline extends StatelessWidget {
+  const _Offline({required this.onStartDemo});
+
+  final VoidCallback onStartDemo;
 
   @override
   Widget build(BuildContext context) {
-    return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
-      slivers: [
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-          sliver: SliverList(delegate: SliverChildListDelegate([
+    final greenhouse = context.watch<GreenhouseController>();
+    final theme = Theme.of(context);
+    final connecting = greenhouse.phase == ConnectionPhase.connecting;
+    return Align(
+      alignment: Alignment.topLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (greenhouse.problem case final problem?) ...[
+              Notice(
+                tone: NoticeTone.error,
+                message: problem.message,
+                detail: problem.recovery,
+              ),
+              const SizedBox(height: 24),
+            ],
+            Text(
+              connecting
+                  ? 'Connecting to ${greenhouse.linkLabel}'
+                  : 'Watch the climate. Water on time.',
+              style: theme.textTheme.headlineMedium,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              connecting
+                  ? 'This usually takes a few seconds.'
+                  : 'Connect the ESP32 in your greenhouse, or look around '
+                        'with a simulated one first.',
+              style: theme.textTheme.bodyLarge?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 24),
+            if (connecting)
+              const LinearProgressIndicator()
+            else ...[
+              FilledButton(
+                onPressed: onStartDemo,
+                child: const Text('Open the demo greenhouse'),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: () => ConnectionScreen.open(context),
+                child: const Text('Connect my ESP32'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
 
-            // ── Source badge ─────────────────────────────────────────────
-            Center(child: HuxBadge(label: '● $source', variant: HuxBadgeVariant.success, size: HuxBadgeSize.small)),
-            const SizedBox(height: 10),
+class _Connected extends StatelessWidget {
+  const _Connected();
 
-            // ── Alerts ────────────────────────────────────────────────────
-            if (data.isHot)
-              HuxAlert(variant: HuxAlertVariant.warning, showIcon: true,
-                  message: 'Temperature is high (${data.temperatureCelsius.toStringAsFixed(1)}°C) — check plant placement'),
-            if (data.isDryAir)
-              HuxAlert(variant: HuxAlertVariant.warning, showIcon: true,
-                  message: 'Air is very dry (${data.humidityPercent.toStringAsFixed(0)}%) — consider misting'),
-            const SizedBox(height: 4),
+  static const _twoColumnsFrom = 760.0;
 
-            // ── Two big gauge cards ───────────────────────────────────────
-            Row(children: [
-              Expanded(child: _GaugeCard(
-                icon: Icons.thermostat, label: 'Temperature',
-                displayValue: '${data.temperatureCelsius.toStringAsFixed(1)}°C',
-                percent: (data.temperatureCelsius / 50 * 100).clamp(0, 100),
-                color: _tColor(data.temperatureCelsius),
-                status: data.temperatureStatus,
-              )),
-              const SizedBox(width: 12),
-              Expanded(child: _GaugeCard(
-                icon: Icons.water_drop_outlined, label: 'Humidity',
-                displayValue: '${data.humidityPercent.toStringAsFixed(1)}%',
-                percent: data.humidityPercent.clamp(0, 100),
-                color: AppTheme.waterBlueLight,
-                status: data.humidityStatus,
-              )),
-            ]),
-            const SizedBox(height: 14),
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth < _twoColumnsFrom) {
+        return const Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _Verdict(),
+            SizedBox(height: 20),
+            _Readings(),
+            SizedBox(height: 12),
+            WateringPanel(),
+            _LastDay(),
+            _Recent(),
+          ],
+        );
+      }
+      return const Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            flex: 6,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _Verdict(),
+                SizedBox(height: 20),
+                _Readings(),
+                _LastDay(),
+              ],
+            ),
+          ),
+          SizedBox(width: 32),
+          Expanded(
+            flex: 4,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [WateringPanel(), _Recent()],
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
 
-            // ── Pump + timer card ─────────────────────────────────────────
-            _PumpTimerCard(data: data),
-            const SizedBox(height: 22),
+/// One sentence that answers "is everything all right in there?"
+class _Verdict extends StatelessWidget {
+  const _Verdict();
 
-            // ── Charts ────────────────────────────────────────────────────
-            _SH(icon: Icons.show_chart,  title: 'Temperature & Humidity History'),
-            const SizedBox(height: 10),
-            _TwoLineChart(history: history),
-            const SizedBox(height: 22),
+  @override
+  Widget build(BuildContext context) {
+    final greenhouse = context.watch<GreenhouseController>();
+    final comfort = context.watch<SettingsController>().comfort;
+    final theme = Theme.of(context);
+    final data = greenhouse.latest;
 
-            // ── Stat grid ─────────────────────────────────────────────────
-            _SH(icon: Icons.dashboard, title: 'Current Readings'),
-            const SizedBox(height: 10),
-            _StatGrid(data: data),
-          ])),
+    if (greenhouse.phase == ConnectionPhase.interrupted) {
+      return Notice(
+        tone: NoticeTone.warning,
+        message: 'Lost contact with ${greenhouse.linkLabel}',
+        detail: data == null
+            ? 'Trying to reconnect.'
+            : 'Trying to reconnect. Last reading at '
+                  '${DateFormat.jm().format(data.timestamp)}.',
+      );
+    }
+    if (data == null) {
+      return Text(
+        'Waiting for the first reading',
+        style: theme.textTheme.headlineMedium,
+      );
+    }
+    if (data.sensorFault) {
+      return const Notice(
+        tone: NoticeTone.error,
+        message: 'The climate sensor is not answering',
+        detail: 'Check the DHT11 wiring on GPIO 4. Watering still works.',
+      );
+    }
+    final problem = comfort.problemWith(
+      data.temperatureCelsius!,
+      data.humidityPercent!,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          problem == null ? 'Comfortable inside' : alertTitle(problem),
+          style: theme.textTheme.headlineMedium,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          problem == null
+              ? 'Temperature and humidity are in range.'
+              : alertAdvice(problem),
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
         ),
       ],
     );
   }
-
-  Color _tColor(double v) {
-    if (v < 10) return AppTheme.waterBlue;
-    if (v < 18) return AppTheme.mintTeal;
-    if (v < 28) return AppTheme.accentGreen;
-    if (v < 35) return AppTheme.alertOrange;
-    return AppTheme.dangerRed;
-  }
 }
 
-// ── Circular gauge card ────────────────────────────────────────────────────────
-class _GaugeCard extends StatelessWidget {
-  final IconData icon; final String label, displayValue, status;
-  final double   percent; final Color color;
-  const _GaugeCard({required this.icon, required this.label, required this.displayValue, required this.percent, required this.color, required this.status});
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(color: AppTheme.cardDark, borderRadius: BorderRadius.circular(20), border: Border.all(color: AppTheme.borderColor)),
-    child: Column(children: [
-      SizedBox(
-        height: 120,
-        child: Stack(alignment: Alignment.center, children: [
-          PieChart(PieChartData(
-            startDegreeOffset: -90, sectionsSpace: 0, centerSpaceRadius: 40,
-            sections: [
-              PieChartSectionData(value: percent, color: color, radius: 14, showTitle: false),
-              PieChartSectionData(value: (100 - percent).clamp(0, 100), color: AppTheme.borderColor, radius: 12, showTitle: false),
-            ],
-          )),
-          Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, color: color, size: 16),
-            const SizedBox(height: 3),
-            Text(displayValue, style: GoogleFonts.poppins(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
-          ]),
-        ]),
-      ),
-      const SizedBox(height: 6),
-      Text(label, style: GoogleFonts.poppins(color: Colors.white70, fontSize: 11)),
-      const SizedBox(height: 4),
-      HuxBadge(label: status, variant: _v(), size: HuxBadgeSize.small),
-    ]),
-  );
-
-  HuxBadgeVariant _v() {
-    if (percent < 20 || percent > 80) return HuxBadgeVariant.primary;
-    if (percent < 35 || percent > 70) return HuxBadgeVariant.primary;
-    return HuxBadgeVariant.success;
-  }
-}
-
-// ── Pump + countdown timer card ────────────────────────────────────────────────
-class _PumpTimerCard extends StatelessWidget {
-  final SensorData data;
-  const _PumpTimerCard({required this.data});
+class _Readings extends StatelessWidget {
+  const _Readings();
 
   @override
   Widget build(BuildContext context) {
-    final pumpColor = data.relayActive ? AppTheme.accentGreen : Colors.white38;
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color:        data.relayActive ? AppTheme.accentGreen.withOpacity(0.09) : AppTheme.cardDark,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: data.relayActive ? AppTheme.accentGreen.withOpacity(0.45) : AppTheme.borderColor, width: data.relayActive ? 1.5 : 1),
-      ),
-      child: Row(children: [
-        // Pump icon
-        AnimatedContainer(duration: const Duration(milliseconds: 300),
-          width: 52, height: 52,
-          decoration: BoxDecoration(color: pumpColor.withOpacity(data.relayActive ? 0.2 : 0.1), borderRadius: BorderRadius.circular(14)),
-          child: Icon(Icons.water, color: pumpColor, size: 26)),
-        const SizedBox(width: 14),
-
-        // Labels
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Water Pump', style: GoogleFonts.poppins(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600)),
-          Text(data.manualMode ? 'Manual control' : 'Auto schedule',
-              style: GoogleFonts.poppins(color: Colors.white38, fontSize: 11)),
-          const SizedBox(height: 4),
-          Text(data.timerLabel, style: GoogleFonts.poppins(color: Colors.white38, fontSize: 10)),
-        ])),
-
-        // Timer + badge
-        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text(data.remainFormatted, style: GoogleFonts.poppins(
-              color: data.relayActive ? AppTheme.accentGreen : AppTheme.waterBlue,
-              fontSize: 22, fontWeight: FontWeight.w800)),
-          const SizedBox(height: 4),
-          HuxBadge(label: data.relayActive ? 'RUNNING' : 'WAITING',
-              variant: data.relayActive ? HuxBadgeVariant.success : HuxBadgeVariant.secondary),
-        ]),
-      ]),
+    final data = context.select<GreenhouseController, SensorData?>(
+      (greenhouse) => greenhouse.latest,
     );
-  }
-}
-
-// ── Two-line chart ─────────────────────────────────────────────────────────────
-class _TwoLineChart extends StatelessWidget {
-  final List<SensorData> history;
-  const _TwoLineChart({required this.history});
-
-  @override
-  Widget build(BuildContext context) {
-    List<FlSpot> mk(double Function(SensorData) fn) =>
-        history.asMap().entries.map((e) => FlSpot(e.key.toDouble(), fn(e.value))).toList();
-
-    final ts = mk((d) => d.temperatureCelsius);
-    final hs = mk((d) => d.humidityPercent);
-
-    return Container(
-      height: 190,
-      padding: const EdgeInsets.fromLTRB(4, 14, 14, 4),
-      decoration: BoxDecoration(color: AppTheme.cardDark, borderRadius: BorderRadius.circular(16), border: Border.all(color: AppTheme.borderColor)),
-      child: Column(children: [
-        Expanded(child: ts.length < 2
-            ? Center(child: Text('Collecting data…', style: GoogleFonts.poppins(color: Colors.white24, fontSize: 12)))
-            : LineChart(LineChartData(
-                gridData: FlGridData(drawVerticalLine: false,
-                    getDrawingHorizontalLine: (_) => const FlLine(color: AppTheme.borderColor, strokeWidth: 0.8)),
-                titlesData: FlTitlesData(
-                  leftTitles: AxisTitles(sideTitles: SideTitles(showTitles: true, reservedSize: 34,
-                      getTitlesWidget: (v, _) => Text('${v.toInt()}', style: GoogleFonts.poppins(color: Colors.white38, fontSize: 9)))),
-                  bottomTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                  topTitles:    AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                  rightTitles:  AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                ),
-                borderData: FlBorderData(show: false), minY: 0,
-                lineBarsData: [
-                  _line(ts, AppTheme.alertOrange,    2.5, false, true),
-                  _line(hs, AppTheme.waterBlueLight, 2.0, true,  false),
-                ],
-              ))),
-        const SizedBox(height: 6),
-        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          _leg(AppTheme.alertOrange,    'Temperature °C'),
-          const SizedBox(width: 16),
-          _leg(AppTheme.waterBlueLight, 'Humidity %', dashed: true),
-        ]),
-      ]),
-    );
-  }
-
-  // 🔥 ONLY showing the CHANGED part (_line method)
-
-LineChartBarData _line(List<FlSpot> spots, Color c, double w, bool dash, bool fill) =>
-    LineChartBarData(
-      spots: spots,
-      isCurved: true,
-      gradient: LinearGradient( // ✅ FIXED
-        colors: [c, c],
-      ),
-      barWidth: w,
-      dotData: const FlDotData(show: false),
-      dashArray: dash ? [5, 4] : null,
-      belowBarData: fill
-          ? BarAreaData(
-              show: true,
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [c.withOpacity(0.25), Colors.transparent],
+    final settings = context.watch<SettingsController>();
+    final colors = GreenhouseColors.of(context);
+    final comfort = settings.comfort;
+    double shown(double celsius) => settings.displayTemperature(celsius);
+    final temperature = data?.temperatureCelsius;
+    return Panel(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: ReadingMeter(
+              label: 'Temperature',
+              value: temperature == null ? null : shown(temperature),
+              unit: settings.temperatureUnit,
+              color: colors.temperature,
+              scale: (min: shown(5), max: shown(45)),
+              comfort: (
+                min: shown(comfort.minTemperature),
+                max: shown(comfort.maxTemperature),
               ),
-            )
-          : BarAreaData(show: false),
-    );
-
-  Widget _leg(Color c, String l, {bool dashed = false}) => Row(
-  children: [
-    Container(
-      width: 16,
-      height: 2,
-      decoration: BoxDecoration( // ✅ FIXED
-        color: dashed ? Colors.transparent : c,
-        border: dashed
-            ? Border(
-                bottom: BorderSide(color: c, width: 2),
-              )
-            : null,
+              format: (value) => value.toStringAsFixed(1),
+            ),
+          ),
+          const SizedBox(width: 24),
+          Expanded(
+            child: ReadingMeter(
+              label: 'Humidity',
+              value: data?.humidityPercent,
+              unit: '%',
+              color: colors.humidity,
+              scale: (min: 0, max: 100),
+              comfort: (min: comfort.minHumidity, max: comfort.maxHumidity),
+              format: (value) => value.toStringAsFixed(0),
+            ),
+          ),
+        ],
       ),
-    ),
-    const SizedBox(width: 5),
-    Text(
-      l,
-      style: GoogleFonts.poppins(
-        color: Colors.white38,
-        fontSize: 10,
-      ),
-    ),
-  ],
-);
-}
-
-// ── Stat grid ──────────────────────────────────────────────────────────────────
-class _StatGrid extends StatelessWidget {
-  final SensorData data;
-  const _StatGrid({required this.data});
-
-  @override
-  Widget build(BuildContext context) {
-    final items = [
-      _GI('Temperature', '${data.temperatureCelsius.toStringAsFixed(1)}°C', Icons.thermostat,         AppTheme.alertOrange),
-      _GI('Humidity',    '${data.humidityPercent.toStringAsFixed(1)}%',     Icons.water_drop_outlined, AppTheme.waterBlueLight),
-      _GI('Pump',        data.relayActive ? 'Running' : 'Idle',             Icons.water,               data.relayActive ? AppTheme.accentGreen : Colors.white38),
-      _GI('Timer',       data.remainFormatted,                              Icons.timer,                AppTheme.mintTeal),
-      _GI('Interval',    '${data.intervalSeconds}s',                        Icons.schedule,             AppTheme.waterBlue),
-      _GI('Duration',    '${data.durationSeconds}s',                        Icons.hourglass_bottom,     AppTheme.accentGreen),
-    ];
-    return GridView.count(
-      crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-      crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.8,
-      children: items.map((i) => Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(color: AppTheme.cardDark, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppTheme.borderColor)),
-        child: Row(children: [
-          Container(width: 34, height: 34,
-              decoration: BoxDecoration(color: i.color.withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
-              child: Icon(i.icon, color: i.color, size: 17)),
-          const SizedBox(width: 9),
-          Expanded(child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(i.label, style: GoogleFonts.poppins(color: Colors.white38, fontSize: 9)),
-            Text(i.value, style: GoogleFonts.poppins(color: Colors.white,   fontSize: 13, fontWeight: FontWeight.w700)),
-          ])),
-        ]),
-      )).toList(),
     );
   }
 }
 
-class _GI { final String label, value; final IconData icon; final Color color; const _GI(this.label, this.value, this.icon, this.color); }
-class _SH extends StatelessWidget {
-  final IconData icon; final String title;
-  const _SH({required this.icon, required this.title});
+/// The pump: what it does now, what comes next, and one button.
+class WateringPanel extends StatelessWidget {
+  const WateringPanel({super.key});
+
+  static const _quickRun = Duration(seconds: 30);
+
   @override
-  Widget build(BuildContext context) => Row(children: [
-    Icon(icon, color: AppTheme.accentGreen, size: 18), const SizedBox(width: 8),
-    Text(title, style: GoogleFonts.poppins(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600)),
-  ]);
+  Widget build(BuildContext context) {
+    final greenhouse = context.watch<GreenhouseController>();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final status = PumpStatus.of(greenhouse);
+    return Panel(
+      color: status.running
+          ? scheme.primaryContainer
+          : scheme.surfaceContainerLowest,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(status.title, style: theme.textTheme.titleMedium),
+          const SizedBox(height: 2),
+          if (status.countdown case final countdown?)
+            Text(
+              describeCountdown(countdown),
+              style: theme.textTheme.displayMedium?.copyWith(
+                fontSize: 40,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          const SizedBox(height: 4),
+          Text(
+            status.detail,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: status.running
+                  ? scheme.onPrimaryContainer
+                  : scheme.onSurfaceVariant,
+            ),
+          ),
+          if (status.progress case final progress?) ...[
+            const SizedBox(height: 14),
+            // Screen readers already get the countdown above.
+            ExcludeSemantics(
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 6,
+                borderRadius: BorderRadius.circular(3),
+                backgroundColor: status.running
+                    ? scheme.surfaceContainerLowest
+                    : scheme.surfaceContainerHighest,
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          if (status.running)
+            FilledButton.icon(
+              onPressed: greenhouse.canControl
+                  ? () => runCommand(context, greenhouse.stopWatering)
+                  : null,
+              icon: const Icon(Icons.stop_rounded),
+              label: const Text('Stop watering'),
+            )
+          else
+            FilledButton.icon(
+              onPressed: greenhouse.canControl
+                  ? () => runCommand(
+                      context,
+                      () => greenhouse.waterNow(_quickRun),
+                    )
+                  : null,
+              icon: const Icon(Icons.water_drop),
+              label: Text('Water for ${describeDuration(_quickRun)}'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LastDay extends StatelessWidget {
+  const _LastDay();
+
+  @override
+  Widget build(BuildContext context) {
+    final greenhouse = context.watch<GreenhouseController>();
+    final settings = context.watch<SettingsController>();
+    final samples = greenhouse.samplesFor(const Duration(hours: 24));
+    if (samples.length < 2) return const SizedBox.shrink();
+    final comfort = settings.comfort;
+    final values = [
+      for (final sample in samples)
+        settings.displayTemperature(sample.temperature),
+    ];
+    final low = values.reduce(math.min).toStringAsFixed(1);
+    final high = values.reduce(math.max).toStringAsFixed(1);
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionTitle('Temperature, last 24 hours'),
+        Panel(
+          padding: const EdgeInsets.fromLTRB(20, 16, 8, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Between $low and $high ${settings.temperatureUnit}',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ClimateChart(
+                name: 'Temperature',
+                height: 170,
+                points: [
+                  for (var i = 0; i < samples.length; i++)
+                    (time: samples[i].time, value: values[i]),
+                ],
+                color: GreenhouseColors.of(context).temperature,
+                unit: settings.temperatureUnit,
+                comfort: (
+                  min: settings.displayTemperature(comfort.minTemperature),
+                  max: settings.displayTemperature(comfort.maxTemperature),
+                ),
+                maxGap: const Duration(minutes: 30),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Recent extends StatelessWidget {
+  const _Recent();
+
+  static const _shown = 4;
+
+  @override
+  Widget build(BuildContext context) {
+    final activity = context.select<GreenhouseController, List<ActivityEntry>>(
+      (greenhouse) => greenhouse.activity,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionTitle(
+          'Recent activity',
+          trailing: activity.isEmpty
+              ? null
+              : TextButton(
+                  onPressed: () => HistoryScreen.open(context),
+                  child: const Text('See all'),
+                ),
+        ),
+        Panel(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: activity.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+                  child: Text(
+                    'Waterings and climate alerts will be listed here.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                )
+              : Column(
+                  children: [
+                    for (final entry in activity.take(_shown))
+                      ActivityTile(entry, showDay: true),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
 }

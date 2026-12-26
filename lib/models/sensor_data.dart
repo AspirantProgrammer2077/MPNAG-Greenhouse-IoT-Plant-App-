@@ -1,23 +1,10 @@
-// lib/models/sensor_data.dart
-
-// ignore_for_file: unused_import
-
 import 'dart:convert';
-import 'package:flutter/material.dart';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SensorData  —  matches actual hardware: DHT11 + Relay + LCD
-// ─────────────────────────────────────────────────────────────────────────────
+/// One reading from the controller: DHT11 climate plus relay and timer state.
+///
+/// Climate values are nullable because a DHT11 regularly drops a read. A
+/// missing value must never be shown (or alerted on) as 0 °C.
 class SensorData {
-  final double   temperatureCelsius; // DHT11
-  final double   humidityPercent;    // DHT11
-  final bool     relayActive;        // pump on/off
-  final int      remainSeconds;      // countdown to next event
-  final int      intervalSeconds;    // watering interval
-  final int      durationSeconds;    // pump run duration
-  final bool     manualMode;         // true = app override active
-  final DateTime timestamp;
-
   const SensorData({
     required this.temperatureCelsius,
     required this.humidityPercent,
@@ -29,175 +16,148 @@ class SensorData {
     required this.timestamp,
   });
 
-  // ── Bluetooth serial parser ────────────────────────────────────────────────
-  /// FORMAT: "T:28.5,H:61.0,R:0,REMAIN:45,INTERVAL:60,DURATION:30"
-  factory SensorData.fromSerial(String raw) {
-    final kv = <String, String>{};
-    for (final part in raw.trim().split(',')) {
-      final idx = part.indexOf(':');
-      if (idx != -1) {
-        kv[part.substring(0, idx).trim()] = part.substring(idx + 1).trim();
+  final double? temperatureCelsius;
+  final double? humidityPercent;
+
+  /// True while the relay is closed and the pump is running.
+  final bool relayActive;
+
+  /// Seconds until the next scheduled change (pump on, or pump off).
+  final int remainSeconds;
+  final int intervalSeconds;
+  final int durationSeconds;
+
+  /// True while the app overrides the schedule.
+  final bool manualMode;
+  final DateTime timestamp;
+
+  /// True when the controller answers but the climate sensor does not.
+  bool get sensorFault => temperatureCelsius == null || humidityPercent == null;
+
+  /// Parses either wire format, or returns null when [line] is not a reading.
+  ///
+  /// The controller also prints boot messages on the same channel, so anything
+  /// unrecognised is ignored instead of becoming a reading full of zeros.
+  static SensorData? tryParse(String line, {DateTime? now}) {
+    final text = line.trim();
+    if (text.isEmpty) return null;
+    if (text.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(text);
+        return decoded is Map<String, dynamic>
+            ? SensorData.tryFromMap(decoded, now: now)
+            : null;
+      } on FormatException {
+        return null;
       }
     }
-    return SensorData(
-      temperatureCelsius: double.tryParse(kv['T']        ?? '') ?? 0,
-      humidityPercent:    double.tryParse(kv['H']        ?? '') ?? 0,
-      relayActive:        (kv['R']                       ?? '0') == '1',
-      remainSeconds:      int.tryParse(kv['REMAIN']      ?? '') ?? 0,
-      intervalSeconds:    int.tryParse(kv['INTERVAL']    ?? '') ?? 60,
-      durationSeconds:    int.tryParse(kv['DURATION']    ?? '') ?? 30,
-      manualMode:         (kv['MANUAL']                  ?? '0') == '1',
-      timestamp:          DateTime.now(),
-    );
+    return _tryFromSerial(text, now: now);
   }
 
-  // ── WiFi JSON parser ───────────────────────────────────────────────────────
-  /// {"temperature":28.5,"humidity":61.0,"pump":0,"remainSeconds":45,
-  ///  "intervalSeconds":60,"durationSeconds":30,"manualMode":0}
-  factory SensorData.fromJson(String jsonStr) {
-    final m = json.decode(jsonStr) as Map<String, dynamic>;
-    return SensorData(
-      temperatureCelsius: (m['temperature']   as num?)?.toDouble() ?? 0,
-      humidityPercent:    (m['humidity']       as num?)?.toDouble() ?? 0,
-      relayActive:        (m['pump']           as int? ?? 0) == 1,
-      remainSeconds:      (m['remainSeconds']  as int? ?? 0),
-      intervalSeconds:    (m['intervalSeconds'] as int? ?? 60),
-      durationSeconds:    (m['durationSeconds'] as int? ?? 30),
-      manualMode:         (m['manualMode']     as int? ?? 0) == 1,
-      timestamp:          DateTime.now(),
-    );
-  }
-
-  // ── WiFiService map parser ─────────────────────────────────────────────────
-  factory SensorData.fromMap(Map<String, dynamic> m) {
-    return SensorData(
-      temperatureCelsius: (m['temperature']   as num?)?.toDouble() ?? 0,
-      humidityPercent:    (m['humidity']       as num?)?.toDouble() ?? 0,
-      relayActive:        (m['pump']           as int? ?? 0) == 1,
-      remainSeconds:      (m['remainSeconds']  as int? ?? 0),
-      intervalSeconds:    (m['intervalSeconds'] as int? ?? 60),
-      durationSeconds:    (m['durationSeconds'] as int? ?? 30),
-      manualMode:         (m['manualMode']     as int? ?? 0) == 1,
-      timestamp:          DateTime.now(),
-    );
-  }
-
-  SensorData copyWith({
-    double? temperatureCelsius,
-    double? humidityPercent,
-    bool?   relayActive,
-    int?    remainSeconds,
-    int?    intervalSeconds,
-    int?    durationSeconds,
-    bool?   manualMode,
-  }) =>
-      SensorData(
-        temperatureCelsius: temperatureCelsius ?? this.temperatureCelsius,
-        humidityPercent:    humidityPercent    ?? this.humidityPercent,
-        relayActive:        relayActive        ?? this.relayActive,
-        remainSeconds:      remainSeconds      ?? this.remainSeconds,
-        intervalSeconds:    intervalSeconds    ?? this.intervalSeconds,
-        durationSeconds:    durationSeconds    ?? this.durationSeconds,
-        manualMode:         manualMode         ?? this.manualMode,
-        timestamp:          DateTime.now(),
-      );
-
-  // ── Status helpers ─────────────────────────────────────────────────────────
-  String get temperatureStatus {
-    if (temperatureCelsius < 10) return 'Too Cold';
-    if (temperatureCelsius < 18) return 'Cool';
-    if (temperatureCelsius < 28) return 'Optimal';
-    if (temperatureCelsius < 35) return 'Warm';
-    return 'Too Hot';
-  }
-
-  String get humidityStatus {
-    if (humidityPercent < 30) return 'Very Dry';
-    if (humidityPercent < 50) return 'Dry';
-    if (humidityPercent < 70) return 'Comfortable';
-    if (humidityPercent < 85) return 'Humid';
-    return 'Very Humid';
-  }
-
-  /// Formatted remaining time (e.g. "2m 15s" or "45s")
-  String get remainFormatted {
-    if (remainSeconds >= 60) {
-      final m = remainSeconds ~/ 60;
-      final s = remainSeconds % 60;
-      return s > 0 ? '${m}m ${s}s' : '${m}m';
+  /// `T:28.5,H:61.0,R:0,REMAIN:45,INTERVAL:60,DURATION:30`
+  static SensorData? _tryFromSerial(String text, {DateTime? now}) {
+    final fields = <String, String>{};
+    for (final part in text.split(',')) {
+      final colon = part.indexOf(':');
+      if (colon > 0) {
+        fields[part.substring(0, colon).trim()] = part
+            .substring(colon + 1)
+            .trim();
+      }
     }
-    return '${remainSeconds}s';
+    if (!fields.containsKey('R') ||
+        !(fields.containsKey('T') || fields.containsKey('H'))) {
+      return null;
+    }
+    return SensorData(
+      temperatureCelsius: _finite(fields['T']),
+      humidityPercent: _finite(fields['H']),
+      relayActive: fields['R'] == '1',
+      remainSeconds: _seconds(fields['REMAIN'], 0),
+      intervalSeconds: _seconds(fields['INTERVAL'], 60),
+      durationSeconds: _seconds(fields['DURATION'], 30),
+      manualMode: fields['MANUAL'] == '1',
+      timestamp: now ?? DateTime.now(),
+    );
   }
 
-  /// What the timer is counting down to
-  String get timerLabel => relayActive ? 'Pump stops in' : 'Next watering in';
+  /// `{"temperature":28.5,"humidity":61.0,"pump":0,"remainSeconds":45,
+  ///   "intervalSeconds":60,"durationSeconds":30,"manualMode":0}`
+  static SensorData? tryFromMap(Map<String, dynamic> map, {DateTime? now}) {
+    if (!map.containsKey('pump') ||
+        !(map.containsKey('temperature') || map.containsKey('humidity'))) {
+      return null;
+    }
+    return SensorData(
+      temperatureCelsius: _finite(map['temperature']),
+      humidityPercent: _finite(map['humidity']),
+      relayActive: _flag(map['pump']),
+      remainSeconds: _seconds(map['remainSeconds'], 0),
+      intervalSeconds: _seconds(map['intervalSeconds'], 60),
+      durationSeconds: _seconds(map['durationSeconds'], 30),
+      manualMode: _flag(map['manualMode']),
+      timestamp: now ?? DateTime.now(),
+    );
+  }
 
-  bool get isHot     => temperatureCelsius > 34;
-  bool get isCold    => temperatureCelsius < 10;
-  bool get isDryAir  => humidityPercent < 35;
+  Map<String, dynamic> toMap() => {
+    'temperature': temperatureCelsius,
+    'humidity': humidityPercent,
+    'pump': relayActive ? 1 : 0,
+    'remainSeconds': remainSeconds,
+    'intervalSeconds': intervalSeconds,
+    'durationSeconds': durationSeconds,
+    'manualMode': manualMode ? 1 : 0,
+  };
+
+  static double? _finite(Object? raw) {
+    final value = switch (raw) {
+      final num n => n.toDouble(),
+      final String s => double.tryParse(s),
+      _ => null,
+    };
+    return value != null && value.isFinite ? value : null;
+  }
+
+  static int _seconds(Object? raw, int fallback) {
+    final value = _finite(raw);
+    return value == null || value < 0 ? fallback : value.round();
+  }
+
+  static bool _flag(Object? raw) => raw == true || raw == 1 || raw == '1';
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// WateringEvent  — logged each pump cycle
-// ─────────────────────────────────────────────────────────────────────────────
-class WateringEvent {
-  final DateTime time;
-  final double   durationSeconds;
-  final String   trigger; // 'manual' | 'auto' | 'scheduled'
-
-  const WateringEvent({
-    required this.time,
-    required this.durationSeconds,
-    this.trigger = 'auto',
-  });
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// WateringSchedule  — stored in app + sent to ESP32
-// ─────────────────────────────────────────────────────────────────────────────
+/// How often the controller waters, and for how long.
 class WateringSchedule {
-  final bool enabled;
-  final int  intervalSeconds; // water every N seconds
-  final int  durationSeconds; // pump runs for N seconds
-
   const WateringSchedule({
-    this.enabled         = true,
-    this.intervalSeconds = 60,
-    this.durationSeconds = 30,
+    required this.intervalSeconds,
+    required this.durationSeconds,
   });
 
-  WateringSchedule copyWith({
-    bool? enabled,
-    int?  intervalSeconds,
-    int?  durationSeconds,
-  }) =>
+  final int intervalSeconds;
+  final int durationSeconds;
+
+  WateringSchedule copyWith({int? intervalSeconds, int? durationSeconds}) =>
       WateringSchedule(
-        enabled:         enabled         ?? this.enabled,
         intervalSeconds: intervalSeconds ?? this.intervalSeconds,
         durationSeconds: durationSeconds ?? this.durationSeconds,
       );
 
-  Map<String, dynamic> toJson() => {
-    'enabled':         enabled,
-    'intervalSeconds': intervalSeconds,
-    'durationSeconds': durationSeconds,
-  };
+  /// Pump time per day this schedule adds up to.
+  Duration get pumpTimePerDay {
+    final cycle = intervalSeconds + durationSeconds;
+    if (cycle <= 0) return Duration.zero;
+    return Duration(seconds: (86400 / cycle * durationSeconds).round());
+  }
 
-  factory WateringSchedule.fromJson(Map<String, dynamic> m) => WateringSchedule(
-    enabled:         m['enabled']         as bool? ?? true,
-    intervalSeconds: m['intervalSeconds'] as int?  ?? 60,
-    durationSeconds: m['durationSeconds'] as int?  ?? 30,
-  );
-
-  /// Command sent to ESP32:  "SCHED:60,30"
   String toCommand() => 'SCHED:$intervalSeconds,$durationSeconds';
 
-  String get summary =>
-      'Every ${_fmt(intervalSeconds)} — pump for ${durationSeconds}s';
+  @override
+  bool operator ==(Object other) =>
+      other is WateringSchedule &&
+      other.intervalSeconds == intervalSeconds &&
+      other.durationSeconds == durationSeconds;
 
-  String _fmt(int sec) {
-    if (sec >= 3600) return '${sec ~/ 3600}h';
-    if (sec >= 60)   return '${sec ~/ 60}m';
-    return '${sec}s';
-  }
+  @override
+  int get hashCode => Object.hash(intervalSeconds, durationSeconds);
 }
